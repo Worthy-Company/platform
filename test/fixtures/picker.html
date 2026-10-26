@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Picker fixture</title>
+</head>
+<body>
+  <!-- A bare page for testing the shared picker on its own: a box, and three offers beneath it. -->
+  <label for="fruit">Pick a fruit</label>
+  <input type="text" id="fruit" autocomplete="off">
+  <ul id="offers">
+    <li><button type="button">Apple</button></li>
+    <li><button type="button">Banana</button></li>
+    <li><button type="button">Cherry</button></li>
+  </ul>
+
+  <script src="../../js/picker.js"></script>
+  <script>
+    const input = document.getElementById('fruit');
+    const offers = document.getElementById('offers');
+    wirePicker({
+      inputEl: input,
+      listEl: offers,
+      onPick: (option) => { input.value = option.textContent; offers.innerHTML = ''; },
+      onClose: () => { offers.innerHTML = ''; }
+    });
+  </script>
+</body>
+</html>
