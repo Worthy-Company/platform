@@ -20,6 +20,27 @@
   const appId = (typeof window !== 'undefined' && window.GH_APP_ID) || 'root';
   const GH_USER_AGENT = appId + ' (+https://github.com/worthy-company/root)';
   const GH_MSG = (m) => appId + ': ' + m;
+  // The day the access key last worked, kept in this browser so that when GitHub stops accepting it
+  // the page can say since when. Written after every request GitHub accepts.
+  const LAST_WORKED_KEY = 'github_key_last_worked';
+  function ghNoteKeyWorked() {
+    try { localStorage.setItem(LAST_WORKED_KEY, new Date().toISOString()); } catch (_) { /* no storage: nothing to remember */ }
+  }
+  // What a person needs to know when GitHub refuses the access key, in their terms and not GitHub's.
+  function ghKeyRefusedMessage() {
+    let when = '';
+    try {
+      const iso = localStorage.getItem(LAST_WORKED_KEY);
+      if (iso) when = ' It last worked on ' + new Date(iso).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) + '.';
+    } catch (_) { /* no storage: say nothing about when */ }
+    return 'GitHub, where your data is kept, no longer accepts this browser\'s access key.' + when +
+      ' It has probably expired. To keep going, get a new access key: open Settings, choose "Create token", and paste the new one in.';
+  }
+  // The error to throw when GitHub answers a request with something other than success.
+  async function ghFailure(r, fallback) {
+    if (r.status === 401) return new Error(ghKeyRefusedMessage());
+    return new Error((await r.json().catch(() => ({}))).message || fallback);
+  }
   async function ghFetch(path, token, opts = {}) {
     const base = (typeof window !== 'undefined' && window.GH_API_BASE) || 'https://api.github.com';
     const r = await fetch(base + path, {
@@ -36,6 +57,7 @@
         ...(opts.headers || {})
       }
     });
+    if (r.ok) ghNoteKeyWorked();
     return r;
   }
   /** Ensure a branch exists; create from mainBranch if not. */
@@ -45,6 +67,7 @@
     const r = await ghFetch(refPath, token);
     if (r.ok) return;
     const mainRef = await ghFetch('/repos/' + owner + '/' + repoName + '/git/ref/heads/' + encodeURIComponent(mainBranch), token);
+    if (mainRef.status === 401) throw await ghFailure(mainRef, 'GitHub read failed');
     const mainData = await mainRef.json();
     const sha = mainData.object?.sha;
     if (!sha) throw new Error('Could not get base branch sha');
@@ -61,7 +84,7 @@
     const path = '/repos/' + owner + '/' + repoName + '/contents/' + encodeURIComponent(filePath) + '?ref=' + encodeURIComponent(ref);
     const r = await ghFetch(path, token);
     if (r.status === 404) return null;
-    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).message || 'GitHub read failed');
+    if (!r.ok) throw await ghFailure(r, 'GitHub read failed');
     const data = await r.json();
     const b64 = data.content?.replace(/\n/g, '') || '';
     return { content: JSON.parse(decodeURIComponent(escape(atob(b64)))), sha: data.sha };
@@ -100,7 +123,7 @@
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body)
     });
-    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).message || 'GitHub write failed');
+    if (!r.ok) throw await ghFailure(r, 'GitHub write failed');
     const data = await r.json();
     const newSha = data.content?.sha;
     if (newSha) await ghWaitForFreshRead(token, repo, filePath, branchName, newSha);
