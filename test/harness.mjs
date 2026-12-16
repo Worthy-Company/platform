@@ -56,8 +56,30 @@ function freePort() {
   });
 }
 
+// Every folder this machinery makes carries this mark, so a later run can tell its own leftovers
+// (from a run that was stopped before it could clean up) from anything else in the temp folder.
+const MARK = '.worthy-test';
+const STALE_MS = 60 * 60 * 1000;
+
+// Remove marked folders untouched for an hour: a run that finished removes its own, so these are from
+// runs that did not. An hour keeps clear of a run that is still going.
+function sweepStaleFolders() {
+  const tmp = os.tmpdir();
+  for (const entry of fs.readdirSync(tmp, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
+    const dir = path.join(tmp, entry.name);
+    try {
+      if (fs.existsSync(path.join(dir, MARK)) && Date.now() - fs.statSync(dir).mtimeMs > STALE_MS) {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    } catch { /* in use or already gone: leave it */ }
+  }
+}
+
 export async function startTest({ name, seed = {}, config = FINANCE_CONFIG, token = 'stub-token', requireToken = null, pageGlobals = {}, cleanup = [], appDir = repoRoot, timeout = 3000 }) {
+  sweepStaleFolders();
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), name + '-'));
+  fs.writeFileSync(path.join(dataDir, MARK), '');
   const write = (file, content) => {
     const filePath = path.join(dataDir, file);
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
