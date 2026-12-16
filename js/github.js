@@ -26,19 +26,104 @@
   function ghNoteKeyWorked() {
     try { localStorage.setItem(LAST_WORKED_KEY, new Date().toISOString()); } catch (_) { /* no storage: nothing to remember */ }
   }
-  // What a person needs to know when GitHub refuses the access key, in their terms and not GitHub's.
-  function ghKeyRefusedMessage() {
+  // Access that has lapsed is an ordinary, expected situation, not an error. When GitHub refuses the
+  // access key (or it is about to end) the page shows a small panel in plain words and walks the person
+  // through getting a new one, then carries on. The person never needs to know what a token is.
+  const KEY_LIFETIME_DAYS = 90;      // how long the new access key is asked to last
+  const WARN_DAYS = 7;               // how far ahead of the end we offer to refresh
+  const EXPIRES_KEY = 'github_key_expires';
+  const LATER_KEY = 'github_key_later_until';
+  const TRIED_KEY = 'github_key_just_tried';   // in sessionStorage: a new key was just pasted
+  const DAY_MS = 24 * 60 * 60 * 1000;
+  const store = (() => { try { return localStorage; } catch (_) { return null; } })();
+  const dayLabel = (d) => d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+  const todayText = () => new Date().toISOString().slice(0, 10);
+
+  function ghRemovePanel() { document.getElementById('gh-access-panel')?.remove(); }
+  function ghPanel(html) {
+    ghRemovePanel();
+    const panel = document.createElement('section');
+    panel.id = 'gh-access-panel';
+    panel.className = 'card';
+    panel.innerHTML = html;
+    (document.querySelector('main') || document.body).prepend(panel);
+    return panel;
+  }
+  // The two steps, in place: open GitHub for a new key, paste it here.
+  function ghShowSteps(panel, lead) {
+    const link = 'https://github.com/settings/tokens/new?scopes=repo&default_expires_at=' + KEY_LIFETIME_DAYS +
+      '&description=' + encodeURIComponent(appId + ' access');
+    panel.innerHTML =
+      (lead ? '<p>' + lead + '</p>' : '') +
+      '<p>1. <a href="' + link + '" target="_blank" rel="noopener">Open GitHub to make a new access key</a>. ' +
+      'It will last ' + KEY_LIFETIME_DAYS + ' days (choose that if GitHub asks).</p>' +
+      '<p>2. Copy the key GitHub shows you and paste it here.</p>' +
+      '<p><label for="gh-new-key">New access key</label> <input type="password" id="gh-new-key" autocomplete="off"> ' +
+      '<button type="button" class="btn" id="gh-use-key">Use this key</button></p>';
+    panel.querySelector('#gh-use-key').addEventListener('click', () => {
+      const key = panel.querySelector('#gh-new-key').value.trim();
+      if (!key) return;
+      try {
+        store.setItem('github_token', key);
+        store.setItem(EXPIRES_KEY, new Date(Date.now() + KEY_LIFETIME_DAYS * DAY_MS).toISOString());
+        sessionStorage.setItem(TRIED_KEY, '1');
+      } catch (_) { /* no storage: the reload below will say so again */ }
+      location.reload();
+    });
+  }
+  // Access was refused: say so plainly, with one button. The page's own error line is hidden, since
+  // this says it better.
+  function ghShowLapsed() {
+    let tried = false;
+    try { tried = sessionStorage.getItem(TRIED_KEY) === '1'; sessionStorage.removeItem(TRIED_KEY); } catch (_) { /* nothing */ }
+    if (!document.getElementById('gh-access-style')) {
+      const style = document.createElement('style');
+      style.id = 'gh-access-style';
+      style.textContent = '#status { display: none; }';
+      document.head.appendChild(style);
+    }
     let when = '';
     try {
-      const iso = localStorage.getItem(LAST_WORKED_KEY);
-      if (iso) when = ' It last worked on ' + new Date(iso).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) + '.';
+      const iso = store.getItem(LAST_WORKED_KEY);
+      if (iso) when = ' It last worked on ' + dayLabel(new Date(iso)) + '.';
     } catch (_) { /* no storage: say nothing about when */ }
-    return 'GitHub, where your data is kept, no longer accepts this browser\'s access key.' + when +
-      ' It has probably expired. To keep going, get a new access key: open Settings, choose "Create token", and paste the new one in.';
+    if (tried) {
+      ghShowSteps(ghPanel(''), 'That access key didn\'t work. A common cause is a part being left out when copying it. Please try again.');
+      return;
+    }
+    const panel = ghPanel('<p>To load your saved data, we need to refresh your access from this browser.' + when + '</p>' +
+      '<p><button type="button" class="btn" id="gh-refresh">Refresh access</button></p>');
+    panel.querySelector('#gh-refresh').addEventListener('click', () => ghShowSteps(panel));
+  }
+  // Access works but ends soon: offer to refresh it now, at most once a day, without getting in the way.
+  function ghOfferEarlyRefresh() {
+    let left = null;
+    try {
+      const expires = store.getItem(EXPIRES_KEY);
+      if (!expires || store.getItem(LATER_KEY) === todayText()) return;
+      left = Math.ceil((new Date(expires).getTime() - Date.now()) / DAY_MS);
+    } catch (_) { return; }
+    if (left === null || left > WARN_DAYS || left < 1) return;
+    const panel = ghPanel('<p>Your access to your saved data ends in ' + left + ' day' + (left === 1 ? '' : 's') +
+      '. Refresh it now, which takes about a minute?</p>' +
+      '<p><button type="button" class="btn" id="gh-refresh">Refresh access</button> ' +
+      '<button type="button" class="btn secondary" id="gh-later">Later</button></p>');
+    panel.querySelector('#gh-refresh').addEventListener('click', () => ghShowSteps(panel));
+    panel.querySelector('#gh-later').addEventListener('click', () => {
+      try { store.setItem(LATER_KEY, todayText()); } catch (_) { /* nothing */ }
+      ghRemovePanel();
+    });
+  }
+  if (typeof document !== 'undefined') {
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', ghOfferEarlyRefresh);
+    else ghOfferEarlyRefresh();
   }
   // The error to throw when GitHub answers a request with something other than success.
   async function ghFailure(r, fallback) {
-    if (r.status === 401) return new Error(ghKeyRefusedMessage());
+    if (r.status === 401) {
+      ghShowLapsed();
+      return new Error('To load your saved data, we need to refresh your access from this browser.');
+    }
     return new Error((await r.json().catch(() => ({}))).message || fallback);
   }
   async function ghFetch(path, token, opts = {}) {
