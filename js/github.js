@@ -51,12 +51,25 @@
   }
   // The two steps, in place: open GitHub for a new key, paste it here.
   function ghShowSteps(panel, lead) {
-    const link = 'https://github.com/settings/tokens/new?scopes=repo&default_expires_at=' + KEY_LIFETIME_DAYS +
-      '&description=' + encodeURIComponent(appId + ' access');
+    // The access key is limited to the data repositories this browser is set up for, and to reading and
+    // writing their files. The names come from the browser's own settings, so a renamed repository
+    // needs no change here.
+    let repos = [];
+    let owner = '';
+    try {
+      const cfg = JSON.parse(store.getItem('data_configuration') || '{}');
+      repos = [cfg.financeDataRepo, cfg.dataRepo].filter(Boolean);
+      owner = (repos[0] || '').split('/')[0];
+    } catch (_) { /* no settings: the steps still work, without names */ }
+    const names = repos.map(r => '<strong>' + r.split('/')[1] + '</strong>').join(' and ');
+    const link = 'https://github.com/settings/personal-access-tokens/new?name=' + encodeURIComponent(appId + ' access') +
+      '&expires_in=' + KEY_LIFETIME_DAYS + '&contents=write' + (owner ? '&target_name=' + encodeURIComponent(owner) : '');
     panel.innerHTML =
       (lead ? '<p>' + lead + '</p>' : '') +
       '<p>1. <a href="' + link + '" target="_blank" rel="noopener">Open GitHub to make a new access key</a>. ' +
-      'It will last ' + KEY_LIFETIME_DAYS + ' days (choose that if GitHub asks).</p>' +
+      'It will last ' + KEY_LIFETIME_DAYS + ' days (choose that if GitHub asks). ' +
+      (names ? 'When it asks which repositories, choose only ' + names + '. ' : '') +
+      'Allow it to read and write contents, and nothing else.</p>' +
       '<p>2. Copy the key GitHub shows you and paste it here.</p>' +
       '<p><label for="gh-new-key">New access key</label> <input type="password" id="gh-new-key" autocomplete="off"> ' +
       '<button type="button" class="btn" id="gh-use-key">Use this key</button></p>';
@@ -71,17 +84,10 @@
       location.reload();
     });
   }
-  // Access was refused: say so plainly, with one button. The page's own error line is hidden, since
-  // this says it better.
+  // Access was refused: say so plainly, with one button.
   function ghShowLapsed() {
     let tried = false;
     try { tried = sessionStorage.getItem(TRIED_KEY) === '1'; sessionStorage.removeItem(TRIED_KEY); } catch (_) { /* nothing */ }
-    if (!document.getElementById('gh-access-style')) {
-      const style = document.createElement('style');
-      style.id = 'gh-access-style';
-      style.textContent = '#status { display: none; }';
-      document.head.appendChild(style);
-    }
     let when = '';
     try {
       const iso = store.getItem(LAST_WORKED_KEY);
@@ -91,7 +97,7 @@
       ghShowSteps(ghPanel(''), 'That access key didn\'t work. A common cause is a part being left out when copying it. Please try again.');
       return;
     }
-    const panel = ghPanel('<p>To load your saved data, we need to refresh your access from this browser.' + when + '</p>' +
+    const panel = ghPanel('<p>To load your data, we need to refresh your access from this browser.' + when + '</p>' +
       '<p><button type="button" class="btn" id="gh-refresh">Refresh access</button></p>');
     panel.querySelector('#gh-refresh').addEventListener('click', () => ghShowSteps(panel));
   }
@@ -104,7 +110,7 @@
       left = Math.ceil((new Date(expires).getTime() - Date.now()) / DAY_MS);
     } catch (_) { return; }
     if (left === null || left > WARN_DAYS || left < 1) return;
-    const panel = ghPanel('<p>Your access to your saved data ends in ' + left + ' day' + (left === 1 ? '' : 's') +
+    const panel = ghPanel('<p>Access to your data from this browser ends in ' + left + ' day' + (left === 1 ? '' : 's') +
       '. Refresh it now, which takes about a minute?</p>' +
       '<p><button type="button" class="btn" id="gh-refresh">Refresh access</button> ' +
       '<button type="button" class="btn secondary" id="gh-later">Later</button></p>');
@@ -122,9 +128,17 @@
   async function ghFailure(r, fallback) {
     if (r.status === 401) {
       ghShowLapsed();
-      return new Error('To load your saved data, we need to refresh your access from this browser.');
+      // Thrown only so the code that asked stops; it is not an error to the person (see ghErrorText).
+      const lapsed = new Error('To load your data, we need to refresh your access from this browser.');
+      lapsed.accessLapsed = true;
+      return lapsed;
     }
     return new Error((await r.json().catch(() => ({}))).message || fallback);
+  }
+  // What a page writes where it reports a failed request. Empty when access has lapsed, because the
+  // panel already says that better; otherwise the error, as pages have always written it.
+  function ghErrorText(err) {
+    return err && err.accessLapsed ? '' : 'Error: ' + (err && err.message);
   }
   async function ghFetch(path, token, opts = {}) {
     const base = (typeof window !== 'undefined' && window.GH_API_BASE) || 'https://api.github.com';
@@ -272,6 +286,7 @@
   window.GH_USER_AGENT = GH_USER_AGENT;
   window.GH_MSG = GH_MSG;
   window.ghFetch = ghFetch;
+  window.ghErrorText = ghErrorText;
   window.ghEnsureBranch = ghEnsureBranch;
   window.ghReadFile = ghReadFile;
   window.ghWriteFile = ghWriteFile;
