@@ -92,7 +92,15 @@ export async function startTest({ name, seed = {}, config = FINANCE_CONFIG, toke
   const stubPort = await freePort();
   const appServer = await startStaticServer({ dir: appDir, port: appPort });
   const stubServer = await startStubServer({ dir: dataDir, port: stubPort, requireToken });
+  // The browser makes folders of its own in the temp folder. Mark the ones that appear because of this
+  // launch, so a later run can tell they are ours and sweep them if this run is stopped early.
+  const foldersBefore = new Set(fs.readdirSync(os.tmpdir()));
   const browser = await chromium.launch();
+  for (const name of fs.readdirSync(os.tmpdir())) {
+    if (!foldersBefore.has(name) && /^playwright/.test(name)) {
+      try { fs.writeFileSync(path.join(os.tmpdir(), name, MARK), ''); } catch { /* not a folder, or gone */ }
+    }
+  }
   const page = await browser.newPage();
   const pageErrors = watchForErrors(page);
   // The platform's published address is answered from this repository on disk.
