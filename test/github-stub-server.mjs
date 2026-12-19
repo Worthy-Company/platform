@@ -96,6 +96,24 @@ export function startStubServer({ dir, port, requireToken = null }) {
         }
         const onDisk = path.join(fixturesDir, filePath);
         if (!onDisk.startsWith(fixturesDir)) return send(res, 400, { message: 'Bad path' });
+        // A folder: answer with its entries, as GitHub does, counting files saved in this run too.
+        const folder = filePath.replace(/\/+$/, '');
+        const prefix = `${owner}/${repo}/${folder}/`;
+        const entries = new Map();
+        if (fs.existsSync(onDisk) && fs.statSync(onDisk).isDirectory()) {
+          for (const e of fs.readdirSync(onDisk, { withFileTypes: true })) {
+            entries.set(e.name, e.isDirectory() ? 'dir' : 'file');
+          }
+        }
+        for (const k of writes.keys()) {
+          if (!k.startsWith(prefix)) continue;
+          const rest = k.slice(prefix.length).split('/');
+          entries.set(rest[0], rest.length > 1 ? 'dir' : 'file');
+        }
+        const isFolder = (fs.existsSync(onDisk) && fs.statSync(onDisk).isDirectory()) || entries.size > 0;
+        if (isFolder) {
+          return send(res, 200, [...entries].map(([name, type]) => ({ name, path: `${folder}/${name}`, type, sha: fakeSha(`${key}/${name}`) })));
+        }
         if (!fs.existsSync(onDisk)) return send(res, 404, { message: 'Not Found' });
         const raw = fs.readFileSync(onDisk, 'utf8');
         return send(res, 200, { content: Buffer.from(raw).toString('base64'), sha: fakeSha(key) });

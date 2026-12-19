@@ -189,6 +189,19 @@
     return { content: JSON.parse(decodeURIComponent(escape(atob(b64)))), sha: data.sha };
   }
   /**
+   * List what a folder holds: [{ name, path, type: 'file' | 'dir', sha }]. A folder that is not there,
+   * or a path that is a file, gives an empty list, so a page can look first and carry on.
+   */
+  async function ghListDir(token, repo, dirPath, ref) {
+    const [owner, repoName] = repo.split('/');
+    const path = '/repos/' + owner + '/' + repoName + '/contents/' + encodeURIComponent(dirPath) + '?ref=' + encodeURIComponent(ref);
+    const r = await ghFetch(path, token);
+    if (r.status === 404) return [];
+    if (!r.ok) throw await ghFailure(r, 'GitHub folder read failed');
+    const data = await r.json();
+    return Array.isArray(data) ? data.map(e => ({ name: e.name, path: e.path, type: e.type, sha: e.sha })) : [];
+  }
+  /**
    * GitHub's Contents API can briefly serve a read-replica response that
    * still shows pre-write content right after a PUT succeeds. Poll a plain
    * read until it reflects the sha we just wrote, backing off each try, and
@@ -289,6 +302,7 @@
   window.ghErrorText = ghErrorText;
   window.ghEnsureBranch = ghEnsureBranch;
   window.ghReadFile = ghReadFile;
+  window.ghListDir = ghListDir;
   window.ghWriteFile = ghWriteFile;
   window.ghSaveJson = ghSaveJson;
   window.ghUpdateList = ghUpdateList;
